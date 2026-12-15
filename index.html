@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="refresh" content="60">
+    <title>BVG Linie 222 - Abfahrten</title>
+    <style>
+        body {
+            font-family: Arial, Helvetica, sans-serif;
+            margin: 20px;
+            background-color: #ffffff;
+            color: #000000;
+        }
+        .container {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 40px;
+        }
+        .table-wrapper {
+            flex: 1;
+            min-width: 350px;
+        }
+        h2 {
+            font-size: 1.2rem;
+            margin-bottom: 10px;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+        th, td {
+            border: 1px solid #000000;
+            padding: 8px 10px;
+            text-align: left;
+        }
+        th {
+            background-color: #f0f0f0;
+        }
+        .late {
+            color: #d00000;
+            font-weight: bold;
+        }
+        .early {
+            color: #008000;
+            font-weight: bold;
+        }
+        .status-info {
+            font-size: 0.85rem;
+            margin-bottom: 15px;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <div class="table-wrapper">
+            <h2>Ab Sprintsteig &rarr; Märkische Zeile (Linie 222)</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Planmäßig</th>
+                        <th>Echtzeit</th>
+                        <th>Abweichung</th>
+                    </tr>
+                </thead>
+                <tbody id="table-sprintsteig">
+                    <tr><td colspan="3">Lade Abfahrten...</td></tr>
+                </tbody>
+            </table>
+        </div>
+
+        <div class="table-wrapper">
+            <h2>Ab Vierrutenberg &rarr; Tegel (Linie 222)</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Planmäßig</th>
+                        <th>Echtzeit</th>
+                        <th>Abweichung</th>
+                    </tr>
+                </thead>
+                <tbody id="table-vierrutenberg">
+                    <tr><td colspan="3">Lade Abfahrten...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        const API_BASE = 'https://v6.bvg.transport.rest';
+
+        function formatTime(isoString) {
+            if (!isoString) return '-';
+            const date = new Date(isoString);
+            return date.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+        }
+
+        async function getStopId(query) {
+            const response = await fetch(`${API_BASE}/locations?query=${encodeURIComponent(query)}&results=1&stops=true&addresses=false&poi=false`);
+            const data = await response.json();
+            if (data && data.length > 0) {
+                return data[0].id;
+            }
+            throw new Error(`Haltestelle nicht gefunden: ${query}`);
+        }
+
+        async function fetchAndRenderDepartures(stopQuery, directionFilterKeyword, tableBodyId) {
+            const tbody = document.getElementById(tableBodyId);
+            try {
+                const stopId = await getStopId(stopQuery);
+                // Fragt Abfahrten der nächsten 120 Minuten ab (max. 50 Ergebnisse)
+                const response = await fetch(`${API_BASE}/stops/${stopId}/departures?duration=120&results=50&bus=true&subway=false&tram=false&suburban=false&ferry=false&express=false&regional=false`);
+                const data = await response.json();
+                const departures = data.departures || [];
+
+                // Filtern nach Linie 222 und Zielrichtung
+                const filtered = departures.filter(dep => {
+                    const isLine222 = dep.line && dep.line.name === '222';
+                    const matchesDirection = dep.direction && dep.direction.toLowerCase().includes(directionFilterKeyword.toLowerCase());
+                    return isLine222 && matchesDirection;
+                });
+
+                tbody.innerHTML = '';
+
+                if (filtered.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="4">Keine anstehenden Abfahrten gefunden.</td></tr>';
+                    return;
+                }
+
+                filtered.forEach(dep => {
+                    const tr = document.createElement('tr');
+                   
+                    const plannedTime = formatTime(dep.plannedWhen);
+                    const actualTime = dep.when ? formatTime(dep.when) : plannedTime;
+                    const delaySeconds = dep.delay; // Kann null, 0, positiv (zu spät) oder negativ (zu früh) sein
+                   
+                    let statusClass = '';
+                    let delayText = 'pünktlich';
+
+                    if (dep.cancelled) {
+                        statusClass = 'late';
+                        delayText = 'fällt aus';
+                    } else if (typeof delaySeconds === 'number') {
+                        const delayMinutes = Math.round(delaySeconds / 60);
+                        if (delayMinutes > 0) {
+                            statusClass = 'late';
+                            delayText = `+${delayMinutes} Min.`;
+                        } else if (delayMinutes < 0) {
+                            statusClass = 'early';
+                            delayText = `${delayMinutes} Min.`;
+                        }
+                    } else {
+                        delayText = 'keine Echtzeitdaten';
+                    }
+
+                    tr.innerHTML = `
+                        <td>${plannedTime}</td>
+                        <td class="${statusClass}">${dep.cancelled ? 'Entfällt' : actualTime}</td>
+                        <td class="${statusClass}">${delayText}</td>
+                    `;
+                    tbody.appendChild(tr);
+                });
+
+            } catch (error) {
+                tbody.innerHTML = `<tr><td colspan="4">Fehler beim Laden: ${error.message}</td></tr>`;
+            }
+        }
+
+        async function updateAll() {
+            await Promise.all([
+                fetchAndRenderDepartures('Sprintsteig, Berlin', 'Märkische Zeile', 'table-sprintsteig'),
+                fetchAndRenderDepartures('Vierrutenberg, Berlin', 'Tegel', 'table-vierrutenberg')
+            ]);
+            const now = new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            document.getElementById('last-updated').textContent = `Letzte Aktualisierung: ${now} Uhr (Automatische Aktualisierung alle 60 Sekunden)`;
+        }
+
+        // Initialer Abruf beim Laden der Seite
+        updateAll();
+    </script>
+
+    <div class="status-info" id="last-updated">Lade Daten...</div>
+
+</body>
+</html>
